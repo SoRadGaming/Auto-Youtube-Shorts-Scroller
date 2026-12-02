@@ -49,6 +49,7 @@ const AUTHOR_CHANNEL_BAR_BUTTONS_SELECTOR =
   "yt-reel-channel-bar-view-model button";
 
 const SPONSERED_REEL_SELECTOR = "ad-badge-view-model";
+const SPONSERED_REEL_INFO_SELECTOR = "reels-ad-metadata-view-model";
 
 const NEXT_BUTTON_SELECTOR =
   "#navigation-button-down > ytd-button-renderer > yt-button-shape > button";
@@ -98,6 +99,7 @@ const RETRY_DELAY_MS = 500;
 const META_POLL_DELAY_MS = 250;
 const META_MAX_WAIT_MS = 7500;
 const VIEW_COUNT_MAX_WAIT_MS = 3000;
+const SAME_AD_MAX_WAIT_MS = 2500;
 
 // ------------------------------
 // MAIN FUNCTIONS
@@ -216,7 +218,7 @@ async function checkForNewShort() {
   } else if (metaDataResolvedForShortId === currentShortId) {
     // Remember what the current short shows, to detect stale data on the next one
     const metaData = readShortMetaData(currentShort);
-    if (metaData.isLoaded) {
+    if (metaData.isLoaded || metaData.isAd) {
       lastSeenSignature = metaData.signature;
       const factoidSignature = getFactoidSignature();
       if (factoidSignature) lastFactoidSignature = factoidSignature;
@@ -605,19 +607,31 @@ async function waitForAllMetadata(
     if (currentShortId !== shortId)
       return { isAd: false, metaDataLoaded: false }; // Short changed
 
-    // Ad check first — return immediately if detected, no need to wait for metadata
-    if (currentShort.querySelector(SPONSERED_REEL_SELECTOR)) {
-      return { isAd: true, metaDataLoaded: false };
-    }
-
     const metaData = readShortMetaData(currentShort);
     const isDifferentFromPrevious = metaData.signature !== staleSignature;
     // Needs the same result twice in a row, so half updated data isn't used
     const isStable = metaData.signature === previousRead;
 
-    if (metaData.isLoaded && isDifferentFromPrevious && isStable) {
-      lastSeenSignature = metaData.signature;
-      return { isAd: false, metaDataLoaded: true };
+    if (isDifferentFromPrevious && isStable) {
+      // Ad check, only once the overlay belongs to this short.
+      // (The badge of a previous ad is still shown on the next short for a moment)
+      if (metaData.isAd) {
+        lastSeenSignature = metaData.signature;
+        return { isAd: true, metaDataLoaded: false };
+      }
+      if (metaData.isLoaded) {
+        lastSeenSignature = metaData.signature;
+        return { isAd: false, metaDataLoaded: true };
+      }
+    }
+
+    // The exact same ad twice in a row never looks different, so don't wait long for it
+    if (
+      metaData.isAd &&
+      isStable &&
+      Date.now() - startedAt > SAME_AD_MAX_WAIT_MS
+    ) {
+      return { isAd: true, metaDataLoaded: false };
     }
 
     previousRead = metaData.signature;
@@ -997,14 +1011,29 @@ function readShortMetaData(currentShort: HTMLElement | null) {
     .map((tag) => tag.innerText.trim())
     .filter((tag) => tag.startsWith("#"));
 
+  // The "Sponsored" badge of an ad also stays for a moment on the short after the ad
+  const adBadge = currentShort?.querySelector(
+    SPONSERED_REEL_SELECTOR
+  ) as HTMLElement;
+  const adText = adBadge
+    ? (
+        (adBadge.closest(SPONSERED_REEL_INFO_SELECTOR) ||
+          adBadge.parentElement) as HTMLElement
+      )?.innerText?.trim() || "ad"
+    : "";
+
   return {
     creatorName,
     title,
     likeText,
     commentText,
     tags,
-    isLoaded: creatorName.length > 0 && (likeText + commentText).length > 0,
-    signature: [creatorName, title, likeText, commentText].join("|"),
+    hasAdBadge: !!adBadge,
+    // An ad has the badge and no channel bar of a creator
+    isAd: !!adBadge && creatorName.length === 0,
+    isLoaded:
+      !adBadge && creatorName.length > 0 && (likeText + commentText).length > 0,
+    signature: [adText, creatorName, title, likeText, commentText].join("|"),
   };
 }
 
