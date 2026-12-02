@@ -87,6 +87,28 @@ browser.runtime.onInstalled.addListener((details) => {
   });
 });
 
+// Shortcuts set by the user in Firefox (about:addons > Manage Extension Shortcuts)
+browser.commands.onCommand.addListener(async (command) => {
+  if (command === "toggle-auto-scroll") {
+    const result = await browser.storage.local.get(["applicationIsOn"]);
+    // Content script and popup listen to this storage change
+    await browser.storage.local.set({
+      applicationIsOn: !(result.applicationIsOn ?? true),
+    });
+  } else if (command === "like-dislike-short") {
+    const tabs = await browser.tabs.query({
+      active: true,
+      currentWindow: true,
+    });
+    if (tabs[0]?.id == null) return;
+    try {
+      await browser.tabs.sendMessage(tabs[0].id, { command });
+    } catch {
+      // Tab isn't a Youtube tab, nothing to do
+    }
+  }
+});
+
 browser.runtime.onUpdateAvailable.addListener(() => {
   browser.runtime.reload();
 });

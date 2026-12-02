@@ -303,16 +303,6 @@
             </p>
           </div>
           <div class="form-group">
-               <label class="toggle-switch-label" for="whitelistSubscribedInput">
-                    <span class="toggle-switch-text">Whitelist Subscribed Creators</span>
-                    <div class="toggle-switch">
-                        <input type="checkbox" id="whitelistSubscribedInput"/>
-                        <span class="slider"></span>
-                    </div>
-                </label>
-                <p class="description">Subscribed creators bypass all filters automatically.</p>
-           </div>
-          <div class="form-group">
             <label for="filterTags">Blocked Tags</label>
             <textarea
               id="filterTags"
@@ -363,6 +353,17 @@
             <input type="text" id="shortCutInteractInput" />
             <p class="description">
               Press once to Like, press again to Dislike.
+            </p>
+          </div>
+          <div class="form-group">
+            <label>Firefox Shortcuts</label>
+            <p class="description">
+              Both actions can also be given a shortcut in Firefox itself:
+              <a href="#" id="openFirefoxShortcuts"
+                >Manage Extension Shortcuts</a
+              >
+              (or <code>about:addons</code> &gt; gear icon &gt; Manage Extension
+              Shortcuts). These work alongside the shortcuts above.
             </p>
           </div>
         </section>

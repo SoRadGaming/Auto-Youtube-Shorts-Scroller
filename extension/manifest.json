@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Auto Youtube Shorts Scroller",
-  "version": "3.1.9",
+  "version": "3.1.10",
   "content_scripts": [
     {
       "matches": ["https://www.youtube.com/*"],
@@ -22,6 +22,14 @@
     "default_popup": "./popup/popup.html",
     "default_icon": "./img/autoYTScrollerIcon128.png",
     "default_title": "Start scrolling!"
+  },
+  "commands": {
+    "toggle-auto-scroll": {
+      "description": "Toggle Auto Youtube Shorts Scroller on/off"
+    },
+    "like-dislike-short": {
+      "description": "Like/Dislike the current Short"
+    }
   },
   "description": "Automatically scrolls to the next Youtube Short when one ends!"
 }

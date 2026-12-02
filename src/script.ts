@@ -152,6 +152,20 @@ function setupEventListeners() {
     handleListInputChange(filteredTagsInput, "filteredTags")
   );
 
+  // Opens Firefox's own shortcut settings for the extension (Firefox 137+)
+  document
+    .querySelector("#openFirefoxShortcuts")
+    ?.addEventListener("click", (e) => {
+      e.preventDefault();
+      const commands = browser.commands as any;
+      if (typeof commands?.openShortcutSettings === "function") {
+        commands.openShortcutSettings();
+      } else {
+        errMsg.innerText =
+          "Open about:addons, click the gear icon, then Manage Extension Shortcuts.";
+      }
+    });
+
   // Use 'change' for inputs/selects that don't need instant updates
   shortCutInput.addEventListener(
     "change",

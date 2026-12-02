@@ -14,16 +14,30 @@ const COMMENTS_SELECTORS = [
   'ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-comments-section"]',
   '#title-text[title="Comments"]',
 ];
-const LIKES_COUNT_SELECTOR =
+// Like and comment counts are read from the action bar of the short itself.
+// (The description panel "factoids" are shared by all shorts and update late.)
+const LIKES_COUNT_SELECTORS = [
+  "reel-action-bar-view-model like-button-view-model",
+  "like-button-view-model",
+  "#like-button",
+];
+const COMMENTS_COUNT_SELECTORS = [
+  "reel-action-bar-view-model > button-view-model:nth-of-type(1)",
+  "#comments-button > ytd-button-renderer > yt-button-shape > label > div > span",
+];
+// Description panel (document wide, only used for the view count)
+const FACTOID_LIKES_SELECTOR =
   "#factoids > factoid-renderer:nth-child(1) > div > span.ytwFactoidRendererValue > span";
 const VIEW_COUNT_SELECTOR =
   "#factoids > view-count-factoid-renderer > factoid-renderer > div > span.ytwFactoidRendererValue > span";
-const COMMENTS_COUNT_SELECTORS = [
-  "#comments-button > ytd-button-renderer > yt-button-shape > label > div > span",
-  "#button-bar > reel-action-bar-view-model > button-view-model:nth-of-type(1) > label > div > span",
-  "reel-action-bar-view-model > button-view-model:nth-child(3) > label > div > span",
+const VIEW_COUNT_LABEL_SELECTOR =
+  "#factoids > view-count-factoid-renderer > factoid-renderer > div";
+const FACTOIDS_SELECTOR = "#factoids .ytwFactoidRendererFactoid";
+const SHORT_TITLE_SELECTOR = "yt-shorts-video-title-view-model";
+const DESCRIPTION_TAGS_SELECTORS = [
+  "yt-shorts-video-title-view-model a[href*='/hashtag/']",
+  "#title > yt-formatted-string > a",
 ];
-const DESCRIPTION_TAGS_SELECTOR = "#title > yt-formatted-string > a";
 const AUTHOUR_NAME_SELECTOR =
   "yt-reel-metapanel-view-model yt-reel-channel-bar-view-model > span > a";
 
@@ -31,6 +45,8 @@ const AUTHOR_SUBSCRIBE_BUTTON_SELECTOR =
   "yt-subscribe-button-view-model > yt-animated-action > div > div > button > div";
 const AUTHOR_SUBSCRIBE_JOIN_BUTTON_SELECTOR =
   "yt-reel-channel-bar-view-model button-view-model > button > div";
+const AUTHOR_CHANNEL_BAR_BUTTONS_SELECTOR =
+  "yt-reel-channel-bar-view-model button";
 
 const SPONSERED_REEL_SELECTOR = "ad-badge-view-model";
 
@@ -67,13 +83,20 @@ let additionalScrollDelay = 0;
 // STATE VARIABLES
 // ------------------------------
 let currentShortId = null;
-let previousMetaData = { creatorName: null, viewCount: "" };
+// Youtube reuses the overlay of the previous short for a moment after scrolling,
+// these keep track of what was last shown so stale data is never used for filters.
+let lastSeenSignature = "";
+let lastFactoidSignature = "";
+let metaDataResolvedForShortId: number | null = null;
 let currentVideoElement = null;
 let applicationIsOn = false;
 let scrollTimeout: any;
 
 const MAX_RETRIES = 15;
 const RETRY_DELAY_MS = 500;
+const META_POLL_DELAY_MS = 250;
+const META_MAX_WAIT_MS = 7500;
+const VIEW_COUNT_MAX_WAIT_MS = 3000;
 
 // ------------------------------
 // MAIN FUNCTIONS
@@ -118,6 +141,9 @@ async function checkForNewShort() {
 
     // Set the new current short id and video element
     currentShortId = parseInt(currentShort.id);
+    const shortId = currentShortId;
+    // Taken before any waiting, so it is still what the previous short showed
+    const staleSignature = lastSeenSignature;
     currentVideoElement = currentShort.querySelector("video");
 
     // Looping check if the current short has a video element
@@ -125,6 +151,9 @@ async function checkForNewShort() {
       currentShort,
       currentShortId
     );
+
+    // The user (or the extension) moved on while waiting
+    if (currentShortId !== shortId) return;
 
     if (!currentVideoElement) {
       // If the video element is not found, scroll to the next short
@@ -153,20 +182,28 @@ async function checkForNewShort() {
     currentVideoElement._hasEndEvent = true;
 
     // Check if the current short has metadata, with check to see if metadata shows it's an ad.
-    const metaDataInformation = await waitForAllMetadata(currentShort);
+    const metaDataInformation = await waitForAllMetadata(
+      currentShort,
+      staleSignature
+    );
+    if (currentShortId === shortId) metaDataResolvedForShortId = shortId;
+    if (currentShortId !== shortId) return; // Short changed while waiting
     if (metaDataInformation.isAd) {
       console.log(
         "[Auto Youtube Shorts Scroller] Ad detected, scrolling to next short..."
       );
-      return scrollToNextShort(currentShortId, false);
+      return scrollToNextShort(shortId, false);
     }
 
-    const isValidShort = await checkShortValidity(currentShort);
-    if (metaDataInformation.metaDataLoaded && !isValidShort) {
-      console.log(
-        "[Auto Youtube Shorts Scroller] Short doesn't meet the filter settings, scrolling to next short..."
-      );
-      return scrollToNextShort(currentShortId, true);
+    if (metaDataInformation.metaDataLoaded) {
+      const isValidShort = await checkShortValidity(currentShort);
+      if (currentShortId !== shortId) return; // Short changed while waiting
+      if (!isValidShort) {
+        console.log(
+          "[Auto Youtube Shorts Scroller] Short doesn't meet the filter settings, scrolling to next short..."
+        );
+        return scrollToNextShort(shortId, true);
+      }
     }
 
     // if paused for some reason, try and play the video
@@ -174,6 +211,14 @@ async function checkForNewShort() {
       try {
         await currentVideoElement.play();
       } catch {}
+    }
+  } else if (metaDataResolvedForShortId === currentShortId) {
+    // Remember what the current short shows, to detect stale data on the next one
+    const metaData = readShortMetaData(currentShort);
+    if (metaData.isLoaded) {
+      lastSeenSignature = metaData.signature;
+      const factoidSignature = getFactoidSignature();
+      if (factoidSignature) lastFactoidSignature = factoidSignature;
     }
   }
 
@@ -214,6 +259,10 @@ async function scrollToNextShort(
   );
   const isCommentsOpen = () => {
     const visibilityAttr1OfComments = comments?.attributes["VISIBILITY"]?.value;
+    const hasPanelContentVisible =
+      comments
+        ?.querySelector("[panel-target-id='engagement-panel-comments-section']")
+        ?.hasAttribute("panel-content-visible") === true;
 
     const isInView =
       commentSecondarySelector &&
@@ -222,9 +271,16 @@ async function scrollToNextShort(
         return rect.top < window.innerHeight && rect.bottom > 0;
       })();
 
+    logCommentsVisibility(
+      visibilityAttr1OfComments,
+      isInView,
+      hasPanelContentVisible
+    );
+
     return (
       visibilityAttr1OfComments === "ENGAGEMENT_PANEL_VISIBILITY_EXPANDED" ||
-      isInView === true
+      isInView === true ||
+      hasPanelContentVisible
     );
   };
 
@@ -337,49 +393,46 @@ async function waitForNextShort(retries = 5, delay = 500) {
 }
 
 async function checkShortValidity(currentShort: HTMLDivElement) {
+  if (!currentShort) return true;
   const videoLength = currentVideoElement?.duration;
-  const viewCount = document.querySelector(
-    VIEW_COUNT_SELECTOR
-  ) as HTMLSpanElement;
-  const likeCount = document.querySelector(
-    LIKES_COUNT_SELECTOR
-  ) as HTMLSpanElement;
-  const commentCount =
-    (currentShort &&
-      (currentShort.querySelector(
-        COMMENTS_COUNT_SELECTORS.join(",")
-      ) as HTMLSpanElement)) ||
-    (document.querySelector(
-      COMMENTS_COUNT_SELECTORS.join(",")
-    ) as HTMLSpanElement);
-  const tags = document.querySelectorAll(
-    DESCRIPTION_TAGS_SELECTOR
-  ) as NodeListOf<HTMLAnchorElement>;
-  const creatorName =
-    currentShort &&
-    (currentShort.querySelector(AUTHOUR_NAME_SELECTOR) as HTMLAnchorElement);
-  const subscribeButton =
-    currentShort &&
-    currentShort.querySelector(AUTHOR_SUBSCRIBE_BUTTON_SELECTOR);
-  const joinButton =
-    currentShort &&
-    currentShort.querySelector(AUTHOR_SUBSCRIBE_JOIN_BUTTON_SELECTOR);
+  const metaData = readShortMetaData(currentShort);
+  const creatorName = metaData.creatorName;
+  const tags = metaData.tags;
+  // null means the count isn't shown (hidden likes, comments turned off), those filters are then ignored
+  const likeCount = parseCount(metaData.likeText);
+  const commentCount = parseCount(metaData.commentText);
+  // Only wait for the description panel if a view filter is actually set
+  const viewCount =
+    filterMinViews !== "none" || filterMaxViews !== "none"
+      ? await waitForViewCount(metaData.likeText)
+      : null;
+
+  const subscribeButton = currentShort.querySelector(
+    AUTHOR_SUBSCRIBE_BUTTON_SELECTOR
+  );
+  const joinButton = currentShort.querySelector(
+    AUTHOR_SUBSCRIBE_JOIN_BUTTON_SELECTOR
+  );
+  const channelBarButtons = [
+    ...currentShort.querySelectorAll(AUTHOR_CHANNEL_BAR_BUTTONS_SELECTOR),
+  ] as HTMLElement[];
   const isSubscribed =
     !!subscribeButton?.innerHTML.toLowerCase().includes("subscribed") ||
-    !!joinButton?.innerHTML.toLowerCase().includes("join");
+    !!joinButton?.innerHTML.toLowerCase().includes("join") ||
+    channelBarButtons.some((button) =>
+      /subscribed|unsubscribe|join/i.test(
+        `${button.innerText} ${button.getAttribute("aria-label") || ""}`
+      )
+    );
 
   console.log("[Auto Youtube Shorts Scroller] Filters:", {
     filters: [
       { videoLength, filterMinLength, filterMaxLength },
-      { viewCount: viewCount?.innerText, filterMinViews, filterMaxViews },
-      { likeCount: likeCount?.innerText, filterMinLikes, filterMaxLikes },
-      {
-        commentCount: commentCount?.innerText,
-        filterMinComments,
-        filterMaxComments,
-      },
-      { tags: [...tags].map((tag) => tag.innerText) },
-      { creatorName: creatorName?.innerText },
+      { viewCount, filterMinViews, filterMaxViews },
+      { likeCount, filterMinLikes, filterMaxLikes },
+      { commentCount, filterMinComments, filterMaxComments },
+      { tags },
+      { creatorName },
       { blockedTags },
       { blockedCreators },
       { whitelistedCreators },
@@ -393,11 +446,11 @@ async function checkShortValidity(currentShort: HTMLDivElement) {
     ],
   });
 
-  if (!creatorName || !commentCount) return true; // If creator name or comment count is not found, return true to avoid false blocking
+  if (!creatorName) return true; // If creator name is not found, return true to avoid false blocking
 
   // Ignores all checks if whitelisted creator
   if (whitelistedCreators.length > 0) {
-    const creator = creatorName.innerText.trim().toLowerCase();
+    const creator = creatorName.toLowerCase();
     if (
       whitelistedCreators.map((cr) => cr.toLowerCase()).includes(creator) ||
       whitelistedCreators
@@ -414,9 +467,10 @@ async function checkShortValidity(currentShort: HTMLDivElement) {
   }
 
   if (!checkValidVideoLength(videoLength)) return false;
-  if (viewCount && !checkValidViewCount(viewCount)) return false;
-  if (likeCount && !checkValidLikeCount(likeCount)) return false;
-  if (!checkValidCommentCount(commentCount)) return false;
+  if (viewCount != null && !checkValidViewCount(viewCount)) return false;
+  if (likeCount != null && !checkValidLikeCount(likeCount)) return false;
+  if (commentCount != null && !checkValidCommentCount(commentCount))
+    return false;
   if (!checkValidTags(tags)) return false;
   if (!checkValidCreator(creatorName)) return false;
 
@@ -428,28 +482,17 @@ async function checkShortValidity(currentShort: HTMLDivElement) {
     return true;
   }
 
-  function checkValidViewCount(viewCount: HTMLSpanElement) {
-    const viewCountText = viewCount.innerText
-      .trim()
-      .toLowerCase()
-      .replaceAll(",", "");
+  function checkValidViewCount(viewNum: number) {
     const filterMinViewsParsed = parseTextToNumber(filterMinViews);
     const filterMaxViewsParsed = parseTextToNumber(filterMaxViews);
-    if (
-      filterMinViews !== "none" &&
-      parseInt(viewCountText) < filterMinViewsParsed
-    )
+    if (filterMinViews !== "none" && viewNum < filterMinViewsParsed)
       return false;
-    if (
-      filterMaxViews !== "none" &&
-      parseInt(viewCountText) > filterMaxViewsParsed
-    )
+    if (filterMaxViews !== "none" && viewNum > filterMaxViewsParsed)
       return false;
     return true;
   }
 
-  function checkValidLikeCount(likeCount: HTMLSpanElement) {
-    const likeNum = parseTextToNumber(likeCount.innerText);
+  function checkValidLikeCount(likeNum: number) {
     const filterMinLikesParsed = parseTextToNumber(filterMinLikes);
     const filterMaxLikesParsed = parseTextToNumber(filterMaxLikes);
     if (filterMinLikes !== "none" && likeNum < filterMinLikesParsed)
@@ -459,8 +502,7 @@ async function checkShortValidity(currentShort: HTMLDivElement) {
     return true;
   }
 
-  function checkValidCommentCount(commentCount: HTMLSpanElement) {
-    const commentNum = parseTextToNumber(commentCount.innerText);
+  function checkValidCommentCount(commentNum: number) {
     const filterMinCommentsParsed = parseTextToNumber(filterMinComments);
     const filterMaxCommentsParsed = parseTextToNumber(filterMaxComments);
 
@@ -471,10 +513,10 @@ async function checkShortValidity(currentShort: HTMLDivElement) {
     return true;
   }
 
-  function checkValidTags(tags: NodeListOf<HTMLAnchorElement>) {
+  function checkValidTags(tags: string[]) {
     if (tags.length === 0 && scrollOnNoTags) return false;
     for (let i = 0; i < tags.length; i++) {
-      const tag = tags[i].innerText.toLowerCase();
+      const tag = tags[i].toLowerCase();
       if (
         blockedTags.map((bTag) => bTag.toLowerCase()).includes(tag) ||
         blockedTags
@@ -486,8 +528,8 @@ async function checkShortValidity(currentShort: HTMLDivElement) {
     return true;
   }
 
-  function checkValidCreator(creatorName: HTMLAnchorElement) {
-    const creator = creatorName.innerText.trim().toLowerCase();
+  function checkValidCreator(creatorName: string) {
+    const creator = creatorName.toLowerCase();
     if (
       blockedCreators.map((cr) => cr.toLowerCase()).includes(creator) ||
       blockedCreators
@@ -532,44 +574,35 @@ async function waitForVideoElement(
   return video;
 }
 async function waitForAllMetadata(
-  currentShort: HTMLElement
+  currentShort: HTMLElement,
+  // What the previous short showed. Youtube keeps showing it on the new short for a moment.
+  staleSignature: string
 ): Promise<{ isAd: boolean; metaDataLoaded: boolean }> {
-  let tries = 0;
+  const shortId = currentShortId;
+  const startedAt = Date.now();
+  let previousRead = "";
 
-  while (tries < MAX_RETRIES) {
+  while (Date.now() - startedAt < META_MAX_WAIT_MS) {
+    if (currentShortId !== shortId)
+      return { isAd: false, metaDataLoaded: false }; // Short changed
+
     // Ad check first — return immediately if detected, no need to wait for metadata
     if (currentShort.querySelector(SPONSERED_REEL_SELECTOR)) {
       return { isAd: true, metaDataLoaded: false };
     }
 
-    const creatorEl = currentShort.querySelector(AUTHOUR_NAME_SELECTOR);
-    const viewsEl = document.querySelector(
-      VIEW_COUNT_SELECTOR
-    ) as HTMLSpanElement;
+    const metaData = readShortMetaData(currentShort);
+    const isDifferentFromPrevious = metaData.signature !== staleSignature;
+    // Needs the same result twice in a row, so half updated data isn't used
+    const isStable = metaData.signature === previousRead;
 
-    const data = {
-      creatorName: creatorEl?.textContent?.trim() || "",
-      viewCount: viewsEl?.textContent?.trim() || "",
-    };
-
-    const hasAllElements = creatorEl && viewsEl;
-    const hasValidText =
-      data.creatorName.length > 0 && data.viewCount.length > 0;
-    const isDifferentFromPrevious =
-      !previousMetaData ||
-      data.creatorName !== previousMetaData.creatorName ||
-      data.viewCount !== previousMetaData.viewCount;
-
-    if (hasAllElements && hasValidText && isDifferentFromPrevious) {
-      previousMetaData = {
-        creatorName: data.creatorName,
-        viewCount: data.viewCount,
-      };
+    if (metaData.isLoaded && isDifferentFromPrevious && isStable) {
+      lastSeenSignature = metaData.signature;
       return { isAd: false, metaDataLoaded: true };
     }
 
-    await new Promise((r) => setTimeout(r, RETRY_DELAY_MS));
-    tries++;
+    previousRead = metaData.signature;
+    await new Promise((r) => setTimeout(r, META_POLL_DELAY_MS));
   }
 
   console.log(
@@ -760,8 +793,17 @@ async function waitForAllMetadata(
       if (newAdditionalScrollDelay !== undefined) {
         additionalScrollDelay = newAdditionalScrollDelay;
       }
-      if (!(await checkShortValidity(findShortContainer(currentShortId)))) {
-       await scrollToNextShort(currentShortId);
+      // Re-check the current short against the new settings
+      if (
+        !applicationIsOn ||
+        currentShortId == null ||
+        metaDataResolvedForShortId !== currentShortId
+      )
+        return;
+      const shortId = currentShortId;
+      const isValidShort = await checkShortValidity(findShortContainer());
+      if (!isValidShort && currentShortId === shortId) {
+        scrollToNextShort(shortId);
       }
     });
   })();
@@ -822,26 +864,39 @@ function shortCutListener() {
       }
     } else if (await checkKeys(shortCutInteractKeys, false)) {
       // Shortcut for like/dislike
-      const currentShort = findShortContainer();
-      const likeBtn = currentShort.querySelector(
-        LIKE_BUTTON_SELECTOR
-      ) as HTMLButtonElement;
-      const dislikeBtn = currentShort.querySelector(
-        DISLIKE_BUTTON_SELECTOR
-      ) as HTMLButtonElement;
-
-      if (
-        likeBtn?.getAttribute("aria-pressed") === "true" ||
-        dislikeBtn?.getAttribute("aria-pressed") === "true"
-      ) {
-        dislikeBtn.click();
-      } else {
-        likeBtn.click();
-      }
+      likeOrDislikeCurrentShort();
     }
     pressedKeys = [];
   });
 }
+
+function likeOrDislikeCurrentShort() {
+  const currentShort = findShortContainer();
+  if (!currentShort) return;
+  const likeBtn = currentShort.querySelector(
+    LIKE_BUTTON_SELECTOR
+  ) as HTMLButtonElement;
+  const dislikeBtn = currentShort.querySelector(
+    DISLIKE_BUTTON_SELECTOR
+  ) as HTMLButtonElement;
+
+  if (
+    likeBtn?.getAttribute("aria-pressed") === "true" ||
+    dislikeBtn?.getAttribute("aria-pressed") === "true"
+  ) {
+    // Some layouts have no dislike button, then the like is removed instead
+    (dislikeBtn || likeBtn)?.click();
+  } else {
+    likeBtn?.click();
+  }
+}
+
+// Shortcuts set in Firefox (Manage Extension Shortcuts) come from the background script
+browser.runtime.onMessage.addListener((message) => {
+  if (message?.command === "like-dislike-short" && isShortsPage()) {
+    likeOrDislikeCurrentShort();
+  }
+});
 
 function isShortsPage() {
   let containsShortElements = false;
@@ -869,3 +924,133 @@ function parseTextToNumber(text: string): number {
 
   return parseInt(text.replace(/,/g, "")) || 0; // Handle normal numbers like "933"
 }
+
+// Parses a count shown by Youtube ("575", "8,306", "5.2k", "1.3m").
+// Returns null if the text is not a number (e.g. "Like" when likes are hidden).
+function parseCount(text: string | null | undefined): number | null {
+  if (!text) return null;
+  const cleaned = text.trim().toLowerCase().replace(/[\s,]/g, "");
+  if (!/^\d+(\.\d+)?[kmb]?$/.test(cleaned)) return null;
+  return parseTextToNumber(cleaned);
+}
+
+function queryFirst(root: ParentNode | null, selectors: string[]) {
+  if (!root) return null;
+  for (const selector of selectors) {
+    const element = root.querySelector(selector) as HTMLElement;
+    if (element) return element;
+  }
+  return null;
+}
+
+// Reads the information shown on the short itself (not the description panel)
+function readShortMetaData(currentShort: HTMLElement | null) {
+  const creatorName =
+    (
+      currentShort?.querySelector(AUTHOUR_NAME_SELECTOR) as HTMLElement
+    )?.innerText?.trim() || "";
+  const title =
+    (
+      currentShort?.querySelector(SHORT_TITLE_SELECTOR) as HTMLElement
+    )?.innerText?.trim() || "";
+  const likeText =
+    queryFirst(currentShort, LIKES_COUNT_SELECTORS)?.innerText?.trim() || "";
+  const commentText =
+    queryFirst(currentShort, COMMENTS_COUNT_SELECTORS)?.innerText?.trim() || "";
+  let tagElements: HTMLAnchorElement[] = [];
+  for (const selector of DESCRIPTION_TAGS_SELECTORS) {
+    tagElements = [
+      ...((currentShort || document).querySelectorAll(
+        selector
+      ) as NodeListOf<HTMLAnchorElement>),
+    ];
+    if (tagElements.length > 0) break;
+  }
+  const tags = tagElements
+    .map((tag) => tag.innerText.trim())
+    .filter((tag) => tag.startsWith("#"));
+
+  return {
+    creatorName,
+    title,
+    likeText,
+    commentText,
+    tags,
+    isLoaded: creatorName.length > 0 && (likeText + commentText).length > 0,
+    signature: [creatorName, title, likeText, commentText].join("|"),
+  };
+}
+
+function getFactoidSignature() {
+  return [...document.querySelectorAll(FACTOIDS_SELECTOR)]
+    .map((factoid) => factoid.getAttribute("aria-label") || "")
+    .join("|");
+}
+
+// The view count only exists in the description panel, which updates later than the short.
+// Waits until the panel shows the current short, returns null if it can't be confirmed.
+async function waitForViewCount(likeText: string): Promise<number | null> {
+  const startedAt = Date.now();
+  const shortId = currentShortId;
+  const normalise = (text: string) =>
+    (text || "").trim().toLowerCase().replace(/\s/g, "");
+
+  while (Date.now() - startedAt < VIEW_COUNT_MAX_WAIT_MS) {
+    if (currentShortId !== shortId) return null;
+    const factoidLikes = (
+      document.querySelector(FACTOID_LIKES_SELECTOR) as HTMLElement
+    )?.innerText;
+    const factoidSignature = getFactoidSignature();
+    // Panel is up to date when it shows the same likes as the short,
+    // or (when likes are hidden) when it changed since the previous short
+    const isInSync =
+      parseCount(likeText) != null
+        ? normalise(factoidLikes) === normalise(likeText)
+        : factoidSignature.length > 0 &&
+          factoidSignature !== lastFactoidSignature;
+
+    if (isInSync) {
+      lastFactoidSignature = factoidSignature;
+      // The label has the full number ("4,518,419 views"), the text is shortened ("4.5m")
+      const label =
+        document
+          .querySelector(VIEW_COUNT_LABEL_SELECTOR)
+          ?.getAttribute("aria-label") || "";
+      const fullNumber = label.match(/\d[\d,.\s]*\d|\d/)?.[0];
+      if (fullNumber && !/[a-z]/i.test(label.replace(/views?/i, "").trim())) {
+        const parsed = parseInt(fullNumber.replace(/[,.\s]/g, ""));
+        if (!isNaN(parsed)) return parsed;
+      }
+      return parseCount(
+        (document.querySelector(VIEW_COUNT_SELECTOR) as HTMLElement)?.innerText
+      );
+    }
+    await new Promise((r) => setTimeout(r, META_POLL_DELAY_MS));
+  }
+  return null;
+}
+
+let lastCommentsVisibilityState = "";
+
+const logCommentsVisibility = (
+  visibilityAttr1OfComments: string | undefined,
+  isInView: boolean,
+  hasPanelContentVisible: boolean
+) => {
+  const state = JSON.stringify({
+    visibilityAttr1OfComments,
+    isInView,
+    hasPanelContentVisible,
+  });
+
+  // Don't log if nothing changed
+  if (state === lastCommentsVisibilityState) return;
+
+  lastCommentsVisibilityState = state;
+
+  console.log("[Auto Youtube Shorts Scroller] Comments visibility check:", {
+    visibilityAttr1OfComments,
+    isInView,
+    hasPanelContentVisible,
+  });
+};
