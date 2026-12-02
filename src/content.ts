@@ -5,7 +5,10 @@ const VIDEOS_LIST_SELECTORS = [
   ".reel-video-in-sequence",
   ".reel-video-in-sequence-new",
 ];
-const CURRENT_SHORT_SELECTOR = "ytd-reel-video-renderer";
+const CURRENT_SHORT_SELECTOR =
+  "ytd-reel-video-renderer, ytd-reel-video-renderer-cow";
+// Newer Youtube layout: one slide that is reused for every short, inside a carousel
+const SHORTS_CAROUSEL_SELECTOR = "ytd-shorts-carousel";
 const LIKE_BUTTON_SELECTOR =
   "like-button-view-model > toggle-button-view-model > button-view-model > label > button";
 const DISLIKE_BUTTON_SELECTOR =
@@ -89,7 +92,7 @@ let currentShortId = null;
 // these keep track of what was last shown so stale data is never used for filters.
 let lastSeenSignature = "";
 let lastFactoidSignature = "";
-let metaDataResolvedForShortId: number | null = null;
+let metaDataResolvedForShortId: number | string | null = null;
 let currentVideoElement = null;
 let applicationIsOn = false;
 let scrollTimeout: any;
@@ -131,7 +134,9 @@ async function checkForNewShort() {
   if (!currentShort) return;
 
   // Checks if the current short is the same as the last one
-  if (currentShort?.id != currentShortId) {
+  const currentShortKey = getShortKey(currentShort);
+  if (currentShortKey == null) return; // Page is still changing to the next short
+  if (currentShortKey != currentShortId) {
     // Prevent scrolling from previous short ending
     if (scrollTimeout) clearTimeout(scrollTimeout);
 
@@ -143,7 +148,7 @@ async function checkForNewShort() {
     }
 
     // Set the new current short id and video element
-    currentShortId = parseInt(currentShort.id);
+    currentShortId = currentShortKey;
     const shortId = currentShortId;
     // Taken before any waiting, so it is still what the previous short showed
     const staleSignature = lastSeenSignature;
@@ -251,7 +256,7 @@ function shortEnded(e: Event) {
 }
 
 async function scrollToNextShort(
-  prevShortId: number = null,
+  prevShortId: number | string = null,
   useDelayAndCheckComments = true
 ) {
   if (!applicationIsOn) return stopAutoScrolling();
@@ -336,6 +341,15 @@ async function scrollToNextShort(
         navigationButton.getAttribute("aria-disabled") !== "true"
       ) {
         navigationButton.click();
+      } else if (isCarouselLayout()) {
+        // The carousel has no container of the next short to scroll to, scroll it one page
+        const carousel = document.querySelector(
+          SHORTS_CAROUSEL_SELECTOR
+        ) as HTMLElement;
+        carousel?.scrollBy({
+          top: scrollDirection * carousel.clientHeight,
+          behavior: "smooth",
+        });
       } else {
         // Otherwise scroll to the next short container
         nextShortContainer.scrollIntoView({
@@ -352,6 +366,21 @@ async function scrollToNextShort(
   );
 }
 
+// In the carousel layout the short container has no number as id and is reused for every short
+function isCarouselLayout() {
+  return !!document.querySelector(SHORTS_CAROUSEL_SELECTOR);
+}
+
+// What identifies the short that is shown:
+// the number of its container, or the video id from the url in the carousel layout.
+function getShortKey(short: HTMLElement | null): number | string | null {
+  if (!short) return null;
+  const containerNumber = parseInt(short.id);
+  if (!isNaN(containerNumber)) return containerNumber;
+  const videoId = window.location.pathname.match(/\/shorts\/([^/?#]+)/)?.[1];
+  return videoId || null;
+}
+
 function findShortContainer(id = null) {
   let shorts = [] as HTMLDivElement[];
 
@@ -364,6 +393,14 @@ function findShortContainer(id = null) {
       shorts = [...shortList];
       break;
     }
+  }
+
+  // Carousel layout: there is only the one reused slide
+  if (shorts.length > 0 && isCarouselLayout()) {
+    return (
+      shorts.find((short) => short.querySelector("video")) ||
+      (shorts[0] as HTMLDivElement)
+    );
   }
 
   // If an id is provided, find the short with that id
@@ -397,7 +434,9 @@ async function waitForNextShort(retries = 5, delay = 500) {
   if (!isShortsPage()) return null;
   for (let i = 0; i < retries; i++) {
     // Find the next short container
-    const nextShort = findShortContainer(currentShortId + scrollDirection);
+    const nextShort = isCarouselLayout()
+      ? findShortContainer()
+      : findShortContainer(currentShortId + scrollDirection);
     if (nextShort) return nextShort;
 
     // If none found, little slight screen shake to trigger hydration of new shorts
@@ -569,12 +608,12 @@ function checkIfShortIsSponsered(currentShort: HTMLDivElement) {}
 
 async function waitForVideoElement(
   currentShort: HTMLElement,
-  currentShortId: number
+  currentShortId: number | string
 ): Promise<HTMLVideoElement | null> {
   let tries = 0;
   let video: HTMLVideoElement | null = currentShort.querySelector("video");
 
-  while (!video && currentShort.querySelector("ytd-reel-video-renderer")) {
+  while (!video && currentShort.querySelector(CURRENT_SHORT_SELECTOR)) {
     if (tries > MAX_RETRIES) {
       console.log(
         "[Auto Youtube Shorts Scroller] Video element not found, scrolling to next short..."

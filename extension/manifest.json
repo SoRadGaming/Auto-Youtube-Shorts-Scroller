@@ -23,6 +23,14 @@
     "default_icon": "./img/autoYTScrollerIcon128.png",
     "default_title": "Start scrolling!"
   },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "{ca667c1e-032b-406f-a512-0b7a220ed28d}",
+      "data_collection_permissions": {
+        "required": ["none"]
+      }
+    }
+  },
   "commands": {
     "toggle-auto-scroll": {
       "description": "Toggle Auto Youtube Shorts Scroller on/off"
