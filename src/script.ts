@@ -57,6 +57,9 @@ const scrollOnCommentsInput = document.querySelector(
 const scrollOnNoTagsInput = document.querySelector(
   "#scrollOnNoTagsInput"
 ) as HTMLInputElement;
+const pauseDuringScrollDelayInput = document.querySelector(
+  "#pauseDuringScrollDelayInput"
+) as HTMLInputElement;
 const additionalScrollDelayInput = document.querySelector(
   "#additionalScrollDelayInput"
 ) as HTMLInputElement;
@@ -231,6 +234,10 @@ function setupEventListeners() {
     "change",
     handleCheckboxChange("scrollOnComments")
   );
+  pauseDuringScrollDelayInput.addEventListener(
+    "change",
+    handleCheckboxChange("pauseDuringScrollDelay")
+  );
   scrollOnNoTagsInput.addEventListener(
     "change",
     handleCheckboxChange("scrollOnNoTags")
@@ -351,6 +358,7 @@ function getAllSettingsForPopup() {
     "scrollOnComments",
     "scrollOnNoTags",
     "additionalScrollDelay",
+    "pauseDuringScrollDelay",
   ];
 
   browser.storage.local.get(keysToGet).then((result) => {
@@ -418,6 +426,8 @@ function getAllSettingsForPopup() {
     ).toString();
     scrollOnCommentsInput.checked = result.scrollOnComments ?? false; // Default to false
     scrollOnNoTagsInput.checked = result.scrollOnNoTags ?? false; // Default to false
+    pauseDuringScrollDelayInput.checked =
+      result.pauseDuringScrollDelay ?? false; // Default to false
 
     // Initialize default values in storage if they were undefined
     const defaultsToSet = {} as {
@@ -441,6 +451,7 @@ function getAllSettingsForPopup() {
       scrollOnComments: boolean;
       scrollOnNoTags: boolean;
       additionalScrollDelay: number;
+      pauseDuringScrollDelay: boolean;
     };
     if (result.applicationIsOn === undefined)
       defaultsToSet.applicationIsOn = true;
@@ -482,6 +493,8 @@ function getAllSettingsForPopup() {
       defaultsToSet.scrollOnNoTags = false;
     if (result.additionalScrollDelay === undefined)
       defaultsToSet.additionalScrollDelay = 0;
+    if (result.pauseDuringScrollDelay === undefined)
+      defaultsToSet.pauseDuringScrollDelay = false;
 
     if (Object.keys(defaultsToSet).length > 0) {
       browser.storage.local.set(defaultsToSet);

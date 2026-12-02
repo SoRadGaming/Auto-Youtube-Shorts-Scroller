@@ -78,6 +78,7 @@ let whitelistSubscriptions = false;
 let blockedTags = [];
 let scrollOnNoTags = false;
 let additionalScrollDelay = 0;
+let pauseDuringScrollDelay = false;
 
 // ------------------------------
 // STATE VARIABLES
@@ -300,9 +301,14 @@ async function scrollToNextShort(
   }
 
   if (scrollTimeout) clearTimeout(scrollTimeout);
-  if (additionalScrollDelay > 0 && useDelayAndCheckComments)
+  if (
+    additionalScrollDelay > 0 &&
+    useDelayAndCheckComments &&
+    !pauseDuringScrollDelay
+  )
     // If the additional scroll delay is set, wait for it, and allow loop while delaying
-    currentVideoElement.play();
+    // (Unless the setting to stay on the last frame during the delay is on)
+    currentVideoElement?.play();
   scrollTimeout = setTimeout(
     async () => {
       if (prevShortId != null && currentShortId != prevShortId) return; // If the short changed, don't scroll
@@ -317,12 +323,25 @@ async function scrollToNextShort(
         currentVideoElement._hasEndEvent = false;
       }
 
-      // Scroll to the next short container
-      nextShortContainer.scrollIntoView({
-        behavior: "smooth",
-        block: "nearest",
-        inline: "start",
-      });
+      // Use Youtube's own next/previous button when possible, so Youtube handles
+      // the scroll and the player change itself (same as pressing the arrow keys)
+      const navigationButton = document.querySelector(
+        scrollDirection === 1 ? NEXT_BUTTON_SELECTOR : PREVIOUS_BUTTON_SELECTOR
+      ) as HTMLButtonElement;
+      if (
+        navigationButton &&
+        !navigationButton.disabled &&
+        navigationButton.getAttribute("aria-disabled") !== "true"
+      ) {
+        navigationButton.click();
+      } else {
+        // Otherwise scroll to the next short container
+        nextShortContainer.scrollIntoView({
+          behavior: "smooth",
+          block: "nearest",
+          inline: "start",
+        });
+      }
       // Then check the new short
       checkForNewShort();
     },
@@ -667,6 +686,7 @@ async function waitForAllMetadata(
         "whitelistedAuthors",
         "whitelistSubscriptions",
         "additionalScrollDelay",
+        "pauseDuringScrollDelay",
       ],
   ).then((result) => {
         console.log("[Auto Youtube Shorts Scroller]", {
@@ -710,6 +730,8 @@ async function waitForAllMetadata(
         if (result["scrollOnNoTags"]) scrollOnNoTags = result["scrollOnNoTags"];
         if (result["additionalScrollDelay"])
           additionalScrollDelay = result["additionalScrollDelay"];
+        if (result["pauseDuringScrollDelay"])
+          pauseDuringScrollDelay = result["pauseDuringScrollDelay"];
 
         shortCutListener();
       }
@@ -792,6 +814,11 @@ async function waitForAllMetadata(
       let newAdditionalScrollDelay = result["additionalScrollDelay"]?.newValue;
       if (newAdditionalScrollDelay !== undefined) {
         additionalScrollDelay = newAdditionalScrollDelay;
+      }
+      let newPauseDuringScrollDelay =
+        result["pauseDuringScrollDelay"]?.newValue;
+      if (newPauseDuringScrollDelay !== undefined) {
+        pauseDuringScrollDelay = newPauseDuringScrollDelay;
       }
       // Re-check the current short against the new settings
       if (
